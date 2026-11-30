@@ -17,6 +17,16 @@
 // exists while `@deepseek-ai/dsh-experimental-client-ui-stats` is loaded;
 // without it the pill renders nothing (a silent no-op, never an error).
 //
+// The footer's 任务总用时 must NOT come from that windowed snapshot: it only
+// materialises the currently loaded history page, so Σ turns[].wall changes as
+// pages load and undercounts long sessions (a 101-turn session showed 1h16m
+// while its durable totals were 2h51m). The footer therefore reads the durable
+// whole-log `sessionStats` projection
+//   ctx.sessions.binding(sessionId).session.projections.faceOf('sessionStats')
+//   → { turns, steps, llmMs, toolMs, … } (llmMs = model wall, toolMs = tool wall)
+// and uses `llmMs + toolMs` as the session's active time. The windowed sum is
+// kept only as a fallback when the projection is unavailable.
+//
 // The detail panel is portaled to document.body via react-dom createPortal —
 // the slot contract for 'conversation.composer.dock' mandates this: the docked
 // composer card contains dock entries and its backdrop layer traps and clips
@@ -282,6 +292,7 @@ window.__ModuleLoader__.load({
       'state.done': '已完成',
       'empty': '暂无可测量的数据',
       'task.total': '任务总用时 {duration}',
+      'task.detail': '整段会话 · 模型 {llm} · 工具 {tool} · {turns} 轮 / {steps} 步',
       'task.suffix': '· 自本轮起',
       'task.reset': '重置',
       'task.restore': '恢复',
@@ -309,6 +320,7 @@ window.__ModuleLoader__.load({
       'state.done': 'Done',
       'empty': 'No measurable data yet',
       'task.total': 'Total task time {duration}',
+      'task.detail': 'Whole session · model {llm} · tools {tool} · {turns} turns / {steps} steps',
       'task.suffix': '· from this turn',
       'task.reset': 'Reset',
       'task.restore': 'Restore',
@@ -430,6 +442,14 @@ window.__ModuleLoader__.load({
     let taskBaseline = null
     /** Newest turns array seen, kept so the reset button can act without a snapshot. */
     let lastTurns = null
+    /**
+     * Whole-session totals from the durable `sessionStats` projection
+     * (`{turns, steps, llmMs, toolMs, …}`). The stats view snapshot is windowed
+     * — it only sees the currently loaded turns — so its `turns[].wall` sum
+     * shrinks and grows as history pages load. The projection is the whole log,
+     * so the footer line must be derived from it whenever it is available.
+     */
+    let lastTotals = null
     /** Published annotation: text (null removes the line) plus the button mode. */
     let taskTimeText = null
     let taskTimeAction = 'reset'
@@ -486,6 +506,10 @@ window.__ModuleLoader__.load({
         const raw = storage.getItem(key)
         if (raw === null || raw === '') return null
         const parsed = JSON.parse(raw)
+        // v0.5.0 baseline: the durable whole-session total (ms) at reset time.
+        if (parsed !== null && isNum(parsed.baseTotal) && parsed.baseTotal >= 0) {
+          return { baseTotal: parsed.baseTotal }
+        }
         const baseIndex = parsed && parsed.baseIndex
         const baseWall = parsed && parsed.baseWall
         if (!Number.isInteger(baseIndex) || baseIndex < -1 || !isNum(baseWall) || baseWall < 0) {
@@ -511,6 +535,8 @@ window.__ModuleLoader__.load({
         if (storage === null || key === null) return
         if (taskBaseline === null) {
           storage.removeItem(key)
+        } else if (isNum(taskBaseline.baseTotal)) {
+          storage.setItem(key, JSON.stringify({ baseTotal: taskBaseline.baseTotal }))
         } else {
           storage.setItem(key, JSON.stringify({
             baseIndex: taskBaseline.baseIndex,
@@ -534,6 +560,7 @@ window.__ModuleLoader__.load({
       taskSessionId = next
       taskBaseline = readStoredBaseline(next)
       lastTurns = null
+      lastTotals = null
       lastTaskText = null
       lastTaskAction = null
       taskTimeText = null
@@ -560,10 +587,11 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Total task wall time by the active baseline rule; null while nothing is
-     * measurable (the caller then removes the whole annotation row).
+     * Legacy measurement: Σ turn.wall over the windowed stats snapshot.
+     * Kept for assemblies without the durable projection, and as the
+     * migration source for baselines stored by v0.4.x.
      */
-    function computeTaskTotal(turns) {
+    function legacyWindowedTotal(turns) {
       try {
         const list = Array.isArray(turns) ? turns : []
         if (list.length === 0) return null
@@ -575,7 +603,7 @@ window.__ModuleLoader__.load({
           }
         }
         if (!measurable) return null
-        if (taskBaseline === null) return rawTurnsTotal(list)
+        if (taskBaseline === null || !isNum(taskBaseline.baseWall)) return rawTurnsTotal(list)
         const index = effectiveBaselineIndex(list)
         if (index === null) {
           // Unreadable reset record: fall back to the whole session and forget it.
@@ -591,6 +619,60 @@ window.__ModuleLoader__.load({
         let total = Math.max(0, wallAt(index) - taskBaseline.baseWall)
         for (let i = index + 1; i < list.length; i += 1) total += wallAt(i)
         return total
+      } catch (error) {
+        return null
+      }
+    }
+
+    /**
+     * Whole-session active time (model wall + matched tool wall) from the
+     * durable `sessionStats` projection. This is the same figure the stats tab
+     * shows as session totals; unlike the windowed turns it never changes when
+     * history pages load in or out.
+     */
+    function sessionTotalMs() {
+      try {
+        const totals = lastTotals
+        if (totals === null || typeof totals !== 'object') return null
+        const llm = isNum(totals.llmMs) ? totals.llmMs : null
+        const tool = isNum(totals.toolMs) ? totals.toolMs : null
+        if (llm === null && tool === null) return null
+        return Math.max(0, (llm === null ? 0 : llm) + (tool === null ? 0 : tool))
+      } catch (error) {
+        return null
+      }
+    }
+
+    /**
+     * Total task time by the active baseline rule.
+     *
+     * Durable path: whole-session active time (monotonic, reload-stable); the
+     * reset point stores that total and the line shows the delta.
+     * Fallback path: the old windowed Σ wall, used only while the projection is
+     * unavailable. A legacy (v0.4.x) index-based baseline is migrated to the
+     * total-based form on its first durable render.
+     */
+    function computeTaskTotal() {
+      try {
+        const total = sessionTotalMs()
+        if (total === null) {
+          if (taskBaseline !== null && !isNum(taskBaseline.baseTotal)) return legacyWindowedTotal(lastTurns)
+          return rawTurnsTotal(Array.isArray(lastTurns) ? lastTurns : [])
+        }
+        if (taskBaseline === null) return total
+        if (isNum(taskBaseline.baseTotal)) return Math.max(0, total - taskBaseline.baseTotal)
+        // Migrate a v0.4.x baseline: keep today's displayed value, but anchor it
+        // to the durable total so later reloads stay stable.
+        const legacy = legacyWindowedTotal(lastTurns)
+        if (legacy === null) {
+          taskBaseline = null
+          persistBaseline()
+          return total
+        }
+        const migrated = Math.max(0, total - legacy)
+        taskBaseline = { baseTotal: migrated }
+        persistBaseline()
+        return legacy
       } catch (error) {
         return null
       }
@@ -624,7 +706,19 @@ window.__ModuleLoader__.load({
     /** Snapshot path: remember the turns, then publish under the baseline rule. */
     function publishSnapshotTurns(turns) {
       lastTurns = Array.isArray(turns) ? turns : null
-      publishTaskTotal(computeTaskTotal(lastTurns))
+      lastTotals = null
+      publishTaskTotal(computeTaskTotal())
+    }
+
+    /** Live path: windowed turns for the pill + durable totals for the footer. */
+    function publishSnapshot(snapshot) {
+      try {
+        lastTurns = snapshot && Array.isArray(snapshot.turns) ? snapshot.turns : null
+        lastTotals = snapshot && snapshot.totals && typeof snapshot.totals === 'object' ? snapshot.totals : null
+        publishTaskTotal(computeTaskTotal())
+      } catch (error) {
+        // Optional annotation only.
+      }
     }
 
     /** Reset/restore click: never let it bubble into the copy/share handlers. */
@@ -638,18 +732,24 @@ window.__ModuleLoader__.load({
       try {
         const turns = Array.isArray(lastTurns) ? lastTurns : []
         if (taskBaseline === null) {
-          const baseIndex = turns.length > 0 ? turns.length - 1 : -1
-          taskBaseline = {
-            baseIndex,
-            baseWall: baseIndex >= 0 && isNum(turns[baseIndex] && turns[baseIndex].wall)
-              ? turns[baseIndex].wall
-              : 0,
+          const total = sessionTotalMs()
+          if (total !== null) {
+            // Durable path: the reset point is the whole-session total itself.
+            taskBaseline = { baseTotal: total }
+          } else {
+            const baseIndex = turns.length > 0 ? turns.length - 1 : -1
+            taskBaseline = {
+              baseIndex,
+              baseWall: baseIndex >= 0 && isNum(turns[baseIndex] && turns[baseIndex].wall)
+                ? turns[baseIndex].wall
+                : 0,
+            }
           }
         } else {
           taskBaseline = null
         }
         persistBaseline()
-        publishTaskTotal(computeTaskTotal(turns))
+        publishTaskTotal(computeTaskTotal())
         // The click must update the row in this frame, not on the next mutation.
         syncTaskTime()
       } catch (error) {
@@ -1128,12 +1228,38 @@ window.__ModuleLoader__.load({
       return { text, button }
     }
 
+    /** Human explanation for the tooltip: where the durable figure comes from. */
+    function taskDetailText(dict) {
+      try {
+        const totals = lastTotals
+        if (totals === null || typeof totals !== 'object') return null
+        const chinese = dict === zh
+        const llm = isNum(totals.llmMs) ? formatTaskDuration(totals.llmMs, chinese) : null
+        const tool = isNum(totals.toolMs) ? formatTaskDuration(totals.toolMs, chinese) : null
+        if (llm === null && tool === null) return null
+        return fill(dict['task.detail'], {
+          llm: llm === null ? '—' : llm,
+          tool: tool === null ? '—' : tool,
+          turns: isNum(totals.turns) ? totals.turns : '—',
+          steps: isNum(totals.steps) ? totals.steps : '—',
+        })
+      } catch (error) {
+        return null
+      }
+    }
+
     /** Write the current text/mode into the node and remember what it shows. */
     function applyTaskContent(node) {
       const { text, button } = ensureTaskChildren(node)
       styleTaskButton(button)
       if (text.textContent !== taskTimeText) text.textContent = taskTimeText
       const dict = currentDict()
+      const detail = taskDetailText(dict)
+      if (detail === null) {
+        if (text.hasAttribute('title')) text.removeAttribute('title')
+      } else if (text.getAttribute('title') !== detail) {
+        text.setAttribute('title', detail)
+      }
       const restore = taskTimeAction === 'restore'
       const label = restore ? dict['task.restore'] : dict['task.reset']
       const title = restore ? dict['task.restoreTitle'] : dict['task.resetTitle']
@@ -1385,7 +1511,7 @@ window.__ModuleLoader__.load({
       // Published even when the pill itself degrades: the footer line does not
       // depend on tps being measurable.
       try {
-        publishSnapshotTurns(snapshot && Array.isArray(snapshot.turns) ? snapshot.turns : null)
+        publishSnapshot(snapshot)
       } catch (error) {
         // Optional annotation only.
       }
@@ -1485,21 +1611,65 @@ window.__ModuleLoader__.load({
           return undefined
         }
       }
+      // Durable whole-log totals: the windowed stats view only sees loaded turns,
+      // so the footer figure must come from this projection.
+      let totalsFace = null
+      try {
+        const sessions = ctx.sessions
+        if (sessions && typeof sessions.binding === 'function') {
+          const binding = sessions.binding(sessionId)
+          const session = binding && binding.session
+          const projections = session && session.projections
+          if (projections && typeof projections.faceOf === 'function') {
+            const face = projections.faceOf('sessionStats')
+            if (face && typeof face.getSnapshot === 'function' && typeof face.subscribe === 'function') {
+              totalsFace = face
+            }
+          }
+        }
+      } catch (error) {
+        totalsFace = null
+      }
+      const readTotals = () => {
+        try {
+          if (totalsFace === null) return null
+          const value = totalsFace.getSnapshot()
+          return value && typeof value === 'object' ? value : null
+        } catch (error) {
+          return null
+        }
+      }
       return {
         getSnapshot: () => {
+          let view = null
           try {
-            const view = target()
-            return view ? (view.getSnapshot() ?? null) : null
+            const targetView = target()
+            view = targetView ? (targetView.getSnapshot() ?? null) : null
           } catch (error) {
-            return null
+            view = null
           }
+          const totals = readTotals()
+          if (view === null && totals === null) return null
+          if (view === null) return { turns: [], stepCount: 0, totals }
+          return { ...view, totals }
         },
         subscribe: (listener) => {
+          const offs = []
           try {
             const view = target()
-            return view ? view.subscribe(listener) : () => {}
+            if (view) offs.push(view.subscribe(listener))
           } catch (error) {
-            return () => {}
+            // Keep the totals subscription alive.
+          }
+          try {
+            if (totalsFace !== null) offs.push(totalsFace.subscribe(listener))
+          } catch (error) {
+            // Ignore one broken source.
+          }
+          return () => {
+            for (const off of offs) {
+              try { if (typeof off === 'function') off() } catch (error) { /* Ignore. */ }
+            }
           }
         },
       }
@@ -1559,10 +1729,22 @@ window.__ModuleLoader__.load({
       window.__DTT_TEST__.formatTurnRoutes = formatTurnRoutes
       // Simulate one stats snapshot update: turns carry wall seconds here, so
       // the page can write [60, 60, 60] instead of [60000, 60000, 60000].
+      // Totals are cleared: this seam models the pre-projection fallback path.
       window.__DTT_TEST__.setTurns = (turns) => {
         try {
           lastTurns = normalizeSeamTurns(turns)
-          publishTaskTotal(computeTaskTotal(lastTurns))
+          lastTotals = null
+          publishTaskTotal(computeTaskTotal())
+          syncTaskTime()
+        } catch (error) {
+          // Seam only.
+        }
+      }
+      // Simulate the durable sessionStats projection (milliseconds, whole log).
+      window.__DTT_TEST__.setTotals = (totals) => {
+        try {
+          lastTotals = totals && typeof totals === 'object' ? totals : null
+          publishTaskTotal(computeTaskTotal())
           syncTaskTime()
         } catch (error) {
           // Seam only.
@@ -1578,13 +1760,16 @@ window.__ModuleLoader__.load({
         }
       }
       // Current reset point; wall is reported in seconds to match setTurns().
+      // Durable baselines report the raw millisecond total instead.
       window.__DTT_TEST__.getBaseline = () => (
         taskBaseline === null
           ? null
-          : {
-            baseIndex: taskBaseline.baseIndex,
-            baseWall: Math.round(taskBaseline.baseWall) / 1000,
-          }
+          : isNum(taskBaseline.baseTotal)
+            ? { baseTotal: taskBaseline.baseTotal }
+            : {
+              baseIndex: taskBaseline.baseIndex,
+              baseWall: Math.round(taskBaseline.baseWall) / 1000,
+            }
       )
     }
 
