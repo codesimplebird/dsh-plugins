@@ -127,7 +127,32 @@ ${bundle}
     results.restoreFull = taskText() === '任务总用时 3 小时 1 分';
     results.restoreClearedStore = store() === null;
 
-    // 6) Legacy v0.4.x baseline migrates to the durable form, keeping the
+    // 6) React external-store contract: the merged snapshot must keep its
+    //    object identity while both sources are unchanged (v0.5.1 regression).
+    const stableView = { turns: [{ turn: 1, wall: 60000 }], stepCount: 1 };
+    const face = { val: { llmMs: 1000, toolMs: 2000, turns: 1, steps: 2 }, getSnapshot() { return this.val }, subscribe() { return () => {} } };
+    const sourceCtx = {
+      uiConversation: { binding: () => ({ target: () => ({ getSnapshot: () => stableView, subscribe: () => () => {} }) }) },
+      sessions: { binding: () => ({ session: { projections: { faceOf: () => face } } }) },
+    };
+    const source = api.createTurnStatsSource(sourceCtx, 'identity');
+    const first = source.getSnapshot();
+    const second = source.getSnapshot();
+    results.snapshotIdentity = !!first && first === second && first.totals === face.val;
+    results.snapshotHasTurns = !!first && Array.isArray(first.turns) && first.turns.length === 1;
+    // A projection face may hand back the wire wrapper {ver,seq,val}.
+    const wrappedVal = { llmMs: 5, toolMs: 6, turns: 2, steps: 3 };
+    const wrappedFace = { getSnapshot: () => ({ ver: 1, seq: 3, val: wrappedVal }), subscribe: () => () => {} };
+    const wrappedSource = api.createTurnStatsSource({
+      uiConversation: { binding: () => ({ target: () => undefined }) },
+      sessions: { binding: () => ({ session: { projections: { faceOf: () => wrappedFace } } }) },
+    }, 'wrapped');
+    const wrapped = wrappedSource.getSnapshot();
+    const wrappedAgain = wrappedSource.getSnapshot();
+    results.wrappedValUnwrapped = !!wrapped && wrapped.totals === wrappedVal;
+    results.totalsOnlyStable = !!wrapped && wrapped === wrappedAgain && Array.isArray(wrapped.turns);
+
+    // 7) Legacy v0.4.x baseline migrates to the durable form, keeping the
     //    displayed value (windowed 3 turns, 1 min at reset index 1).
     window.localStorage.setItem(PREFIX + SESSION, JSON.stringify({ baseIndex: 1, baseWall: 60000 }));
     api.setSession('footer-totals-other');

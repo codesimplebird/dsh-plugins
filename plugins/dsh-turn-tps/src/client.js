@@ -713,8 +713,11 @@ window.__ModuleLoader__.load({
     /** Live path: windowed turns for the pill + durable totals for the footer. */
     function publishSnapshot(snapshot) {
       try {
-        lastTurns = snapshot && Array.isArray(snapshot.turns) ? snapshot.turns : null
-        lastTotals = snapshot && snapshot.totals && typeof snapshot.totals === 'object' ? snapshot.totals : null
+        // A null snapshot is transient (stats target not activated yet). Keep the
+        // last published figure: session switches clear state in captureSession.
+        if (snapshot === null || typeof snapshot !== 'object') return
+        lastTurns = Array.isArray(snapshot.turns) ? snapshot.turns : lastTurns
+        lastTotals = snapshot.totals && typeof snapshot.totals === 'object' ? snapshot.totals : lastTotals
         publishTaskTotal(computeTaskTotal())
       } catch (error) {
         // Optional annotation only.
@@ -1600,6 +1603,14 @@ window.__ModuleLoader__.load({
      * callbacks resolve the binding lazily, so a Session that opens after the
      * pill mounts still starts reporting.
      */
+    /**
+     * Stable merged snapshot. React's external-store contract requires the same
+     * object identity while nothing changed ("getSnapshot should be cached"),
+     * so the merge result is memoized on the two source identities. A fresh
+     * object per call made the pill component throw, which the footer's
+     * try/catch turned into "no snapshot" — and removed the whole task line.
+     */
+    const EMPTY_TURNS = []
     function createTurnStatsSource(ctx, sessionId) {
       const target = () => {
         try {
@@ -1630,15 +1641,10 @@ window.__ModuleLoader__.load({
       } catch (error) {
         totalsFace = null
       }
-      const readTotals = () => {
-        try {
-          if (totalsFace === null) return null
-          const value = totalsFace.getSnapshot()
-          return value && typeof value === 'object' ? value : null
-        } catch (error) {
-          return null
-        }
-      }
+      let cachedView = null
+      let cachedTotals = null
+      let cachedSnapshot = null
+      let cached = false
       return {
         getSnapshot: () => {
           let view = null
@@ -1648,10 +1654,31 @@ window.__ModuleLoader__.load({
           } catch (error) {
             view = null
           }
-          const totals = readTotals()
-          if (view === null && totals === null) return null
-          if (view === null) return { turns: [], stepCount: 0, totals }
-          return { ...view, totals }
+          let totals = null
+          try {
+            if (totalsFace !== null) {
+              const raw = totalsFace.getSnapshot()
+              // Some projection faces expose the wire wrapper {ver, seq, val};
+              // the durable totals live in `val` when present.
+              totals = raw && typeof raw === 'object'
+                ? (raw.val && typeof raw.val === 'object' ? raw.val : raw)
+                : null
+            }
+          } catch (error) {
+            totals = null
+          }
+          if (cached && view === cachedView && totals === cachedTotals) return cachedSnapshot
+          cached = true
+          cachedView = view
+          cachedTotals = totals
+          if (view === null && totals === null) {
+            cachedSnapshot = null
+          } else if (view === null) {
+            cachedSnapshot = { turns: EMPTY_TURNS, stepCount: 0, totals }
+          } else {
+            cachedSnapshot = { ...view, totals }
+          }
+          return cachedSnapshot
         },
         subscribe: (listener) => {
           const offs = []
@@ -1727,6 +1754,7 @@ window.__ModuleLoader__.load({
       window.__DTT_TEST__.syncTaskTime = syncTaskTime
       window.__DTT_TEST__.syncTurnModels = syncTurnModels
       window.__DTT_TEST__.formatTurnRoutes = formatTurnRoutes
+      window.__DTT_TEST__.createTurnStatsSource = createTurnStatsSource
       // Simulate one stats snapshot update: turns carry wall seconds here, so
       // the page can write [60, 60, 60] instead of [60000, 60000, 60000].
       // Totals are cleared: this seam models the pre-projection fallback path.
@@ -1773,6 +1801,6 @@ window.__ModuleLoader__.load({
       )
     }
 
-    return { apply, inject: ['slots', 'uiConversation', 'locale'] }
+    return { apply, inject: ['slots', 'uiConversation', 'locale', 'sessions'] }
   },
 })
