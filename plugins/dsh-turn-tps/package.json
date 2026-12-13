@@ -1,6 +1,6 @@
 {
   "name": "dsh-turn-tps",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "private": true,
   "description": "Per-turn tok/s pill + usage panel, and a total task time line under the newest message footer.",
   "type": "module",
@@ -9,6 +9,9 @@
     "dsh-plugin"
   ],
   "main": "src/index.js",
+  "engines": {
+    "dsh": ">=0.3.0-rc.1 <0.4.0-0"
+  },
   "exports": {
     ".": "./src/index.js",
     "./client": "./src/client.js",

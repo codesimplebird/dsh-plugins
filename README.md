@@ -2,7 +2,8 @@
 
 面向 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）的**插件与配置优化集合**：自研客户端/宿主插件、可直接抄的 profile 配置示例、逐轮优化记录，以及一个可选的主/子代理分层预设。
 
-> 兼容性：已在 **DSH 0.2.2-rc.5**（Windows / desktop profile）上验证；每个插件目录带自测脚本，DSH 升级后建议重跑一遍。
+> 兼容性：已在 **DSH 0.3.0-rc.1**（Windows / desktop profile）上验证；每个插件目录带自测脚本，DSH 升级后建议重跑一遍。
+> 0.3.0 起 `dsh-subagent-running-count` 停用（官方 Session 面板已内置子智能体活动区），源码保留供 0.2.x 参考。
 
 ![每轮模型与任务总用时](docs/images/turn-tps-footer.png)
 ![子智能体花名册](docs/images/roster-preview.png)
@@ -13,7 +14,7 @@
 .
 ├─ plugins/                     自研 DSH 插件源码（file: 方式安装）
 │  ├─ dsh-turn-tps/             本轮 tok/s 药丸、用量面板、任务总用时、每轮模型标签
-│  ├─ dsh-subagent-running-count/  胶囊只显示运行中子智能体数；花名册创建时间/排序/折叠
+│  ├─ dsh-subagent-running-count/  已停用（0.3 官方 Session 面板已替代）；源码保留
 │  ├─ dsh-session-model/        会话头部显示当前模型（主会话 + 子智能体会话）
 │  ├─ dsh-todo-finalizer/       正常完成的回合自动收尾任务面板（不再挂旧状态）
 │  └─ dsh-hide-completed-subagents/  隐藏已完成行（已被上一个取代，留档）

@@ -37,10 +37,16 @@ window.__ModuleLoader__.load({
       title: 'Model used by this session',
     }
 
-    /** Read a ModelSelection from either projection shape, defensively. */
+    /**
+     * Read a ModelSelection from either projection shape, defensively.
+     * `next` is the client-visible view field (a selection recorded but not yet
+     * used by a request); older assemblies expose it as `pending`, and the
+     * durable value is `lastUsed`. Prefer `next` so picking a model shows up
+     * before the first request of that turn.
+     */
     function pickSelection(state) {
       if (state === null || typeof state !== 'object') return null
-      const pending = state.pending
+      const pending = state.next ?? state.pending
       const lastUsed = state.lastUsed
       const candidate = (pending !== null && typeof pending === 'object' ? pending : null)
         ?? (lastUsed !== null && typeof lastUsed === 'object' ? lastUsed : null)

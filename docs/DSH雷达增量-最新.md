@@ -1,7 +1,7 @@
-# DSH 优化项目雷达增量（20261130）
+# DSH 优化项目雷达增量（20261207）
 
 > 由 `tools/radar-refresh.mjs` 从 [dsh-plugin-radar](https://github.com/AdamPlatin123/dsh-plugin-radar) 自动生成，**勿手改**。
-> 数据时间：`2026-11-30T03:00:10Z` · 快照：`20261123T093002Z`
+> 数据时间：`2026-12-06T02:48:21Z` · 快照：`20261123T093002Z`
 > 雷达统计：可用 21061 · 不兼容 8842 · 待定 5227 · 全量 35148
 
 筛选：verdict = ok，★ ≥ 100，描述命中优化类关键词，且**不在**本仓库旧清单（docs/*.md）里；只保留 DSH / DeepSeek Harness 相关项目。
